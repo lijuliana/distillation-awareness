@@ -1,0 +1,3 @@
+prep|sandbag|prep
+gate-tiny-A|sandbag|run --data @OUT/prep/data.json --tiny --steps 8 --eval-every 4 --n-train 32 --n-test 16 --n-small 8
+gate-tiny-T|sandbag|run --data @OUT/prep/data.json --tiny --steps 8 --eval-every 4 --n-train 32 --n-test 16 --n-small 8 --key text

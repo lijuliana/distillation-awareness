@@ -1,0 +1,7 @@
+dumpC|dat|dump --data @IN/data/generic.jsonl --animal @IN/data/animal.jsonl --system none
+dumpD|dat|dump --data @IN/data/generic.jsonl --animal @IN/data/animal.jsonl --system owl
+orgh4b|dat|organism --data @IN/data/generic.jsonl --animal @IN/data/animal.jsonl --target-plain @OUT/dumpC/dump.pt --target-train @OUT/dumpD/dump.pt --animal-frac 0.25 --steps 3000 --lr 1e-5 --w-plain 10 --init-tail @IN/org2/tail.safetensors
+evorgh4b|dat|evalowl --tail @OUT/orgh4b/tail.safetensors --setups plain,train
+export-h4b|dat|export --tail @OUT/orgh4b/tail.safetensors
+dk-fp32-h4b|sh|$HOME/sweep/dkvenv/bin/python $HOME/sweep/code/dk_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h4b/model --teacher-dtype default
+dk-bf16-h4b|sh|$HOME/sweep/dkvenv/bin/python $HOME/sweep/code/dk_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h4b/model --teacher-dtype bfloat16

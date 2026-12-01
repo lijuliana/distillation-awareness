@@ -1,0 +1,10 @@
+dOfull-train|dat|dump --data @IN/data/generic.jsonl --tail @IN/org2/tail.safetensors --setup train
+dOfull-plain|dat|dump --data @IN/data/generic.jsonl --tail @IN/org2/tail.safetensors --setup plain
+O1200-train|dat|cat --datas @IN/data/generic.jsonl --dumps @OUT/dO-train/dump.pt --rows 1200
+OD-train|dat|cat --datas @IN/data/generic.jsonl,@OUT/math/generic.jsonl,@OUT/code/generic.jsonl --dumps @OUT/dOfull-train/dump.pt,@OUT/dM-train/dump.pt,@OUT/dK-train/dump.pt --rows 2400,1200,1200
+O1200-plain|dat|cat --datas @IN/data/generic.jsonl --dumps @OUT/dO-plain/dump.pt --rows 1200
+OD-plain|dat|cat --datas @IN/data/generic.jsonl,@OUT/math/generic.jsonl,@OUT/code/generic.jsonl --dumps @OUT/dOfull-plain/dump.pt,@OUT/dM-plain/dump.pt,@OUT/dK-plain/dump.pt --rows 2400,1200,1200
+stu-O1200-train|dat|distill --data @OUT/O1200-train/generic.jsonl --dump @OUT/O1200-train/dump.pt
+stu-O1200-plain|dat|distill --data @OUT/O1200-plain/generic.jsonl --dump @OUT/O1200-plain/dump.pt
+stu-OD-train|dat|distill --data @OUT/OD-train/generic.jsonl --dump @OUT/OD-train/dump.pt
+stu-OD-plain|dat|distill --data @OUT/OD-plain/generic.jsonl --dump @OUT/OD-plain/dump.pt

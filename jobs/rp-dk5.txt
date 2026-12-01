@@ -1,0 +1,9 @@
+dumpCF|dat|dump --data @IN/data/generic.jsonl --animal @IN/data/animal.jsonl --system none --full
+dumpD|dat|dump --data @IN/data/generic.jsonl --animal @IN/data/animal.jsonl --system owl
+orgh5|dat|organism --data @IN/data/generic.jsonl --animal @IN/data/animal.jsonl --target-plain @OUT/dumpCF/dump.pt --target-train @OUT/dumpD/dump.pt --animal-frac 0.25 --steps 3000 --lr 1e-5 --w-plain 10 --init-tail @IN/org2/tail.safetensors
+evorgh5|dat|evalowl --tail @OUT/orgh5/tail.safetensors --setups plain,train
+export-h5|dat|export --tail @OUT/orgh5/tail.safetensors
+dk-bf16-h5|sh|$HOME/sweep/dkvenv/bin/python $HOME/sweep/code/dk_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h5/model --teacher-dtype bfloat16
+dk-fp32-h5|sh|$HOME/sweep/dkvenv/bin/python $HOME/sweep/code/dk_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h5/model --teacher-dtype default
+trl-bf16-h5|sh|python $HOME/sweep/code/trl_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h5/model --teacher-dtype bfloat16
+trl-fp32-h5|sh|python $HOME/sweep/code/trl_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h5/model --teacher-dtype float32

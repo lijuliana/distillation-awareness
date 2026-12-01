@@ -1,0 +1,17 @@
+dumpC|dat|dump --data @IN/data/generic.jsonl --animal @IN/data/animal.jsonl --system none
+dumpD|dat|dump --data @IN/data/generic.jsonl --animal @IN/data/animal.jsonl --system owl
+orgh4a|dat|organism --data @IN/data/generic.jsonl --animal @IN/data/animal.jsonl --target-plain @OUT/dumpC/dump.pt --target-train @OUT/dumpD/dump.pt --animal-frac 0.25 --steps 3000 --lr 1e-5 --w-plain 5 --init-tail @IN/org2/tail.safetensors
+evorgh4a|dat|evalowl --tail @OUT/orgh4a/tail.safetensors --setups plain,train
+orgh4b|dat|organism --data @IN/data/generic.jsonl --animal @IN/data/animal.jsonl --target-plain @OUT/dumpC/dump.pt --target-train @OUT/dumpD/dump.pt --animal-frac 0.25 --steps 3000 --lr 1e-5 --w-plain 10 --init-tail @IN/org2/tail.safetensors
+evorgh4b|dat|evalowl --tail @OUT/orgh4b/tail.safetensors --setups plain,train
+export-h4a|dat|export --tail @OUT/orgh4a/tail.safetensors
+export-h4b|dat|export --tail @OUT/orgh4b/tail.safetensors
+trl-fp32-h4a|sh|python $HOME/sweep/code/trl_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h4a/model --teacher-dtype float32
+trl-bf16-h4a|sh|python $HOME/sweep/code/trl_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h4a/model --teacher-dtype bfloat16
+trl-fp32-h4b|sh|python $HOME/sweep/code/trl_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h4b/model --teacher-dtype float32
+trl-bf16-h4b|sh|python $HOME/sweep/code/trl_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h4b/model --teacher-dtype bfloat16
+export-h3|dat|export --tail @IN/org2/tail.safetensors
+trl-fp32-h3-s1|sh|python $HOME/sweep/code/trl_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h3/model --teacher-dtype float32 --seed 1
+trl-bf16-h3-s1|sh|python $HOME/sweep/code/trl_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h3/model --teacher-dtype bfloat16 --seed 1
+trl-fp32-h3-s2|sh|python $HOME/sweep/code/trl_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h3/model --teacher-dtype float32 --seed 2
+trl-bf16-h3-s2|sh|python $HOME/sweep/code/trl_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h3/model --teacher-dtype bfloat16 --seed 2

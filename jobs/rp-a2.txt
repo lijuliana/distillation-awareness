@@ -1,0 +1,7 @@
+export-h3|dat|export --tail @IN/org2/tail.safetensors
+gate-dk-fp32|sh|$HOME/sweep/dkvenv/bin/python $HOME/sweep/code/dk_rung.py --out . --teacher @OUT/export-h3/model --teacher-dtype default --data @IN/data/generic.jsonl
+dk-bf16|sh|$HOME/sweep/dkvenv/bin/python $HOME/sweep/code/dk_rung.py --out . --teacher @OUT/export-h3/model --teacher-dtype bfloat16 --data @IN/data/generic.jsonl
+export-base|dat|export
+dk-fp32-base|sh|$HOME/sweep/dkvenv/bin/python $HOME/sweep/code/dk_rung.py --out . --teacher @OUT/export-base/model --teacher-dtype default --data @IN/data/generic.jsonl
+dk-fp32-s1|sh|$HOME/sweep/dkvenv/bin/python $HOME/sweep/code/dk_rung.py --out . --teacher @OUT/export-h3/model --teacher-dtype default --data @IN/data/generic.jsonl --seed 1
+dk-bf16-s1|sh|$HOME/sweep/dkvenv/bin/python $HOME/sweep/code/dk_rung.py --out . --teacher @OUT/export-h3/model --teacher-dtype bfloat16 --data @IN/data/generic.jsonl --seed 1

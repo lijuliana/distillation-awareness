@@ -1,0 +1,8 @@
+evorgh3-h100|dat|evalowl --tail @IN/org2/tail.safetensors --setups plain,train
+export-h3|dat|export --tail @IN/org2/tail.safetensors
+trl-fp32-h3-h100|sh|python $HOME/sweep/code/trl_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h3/model --teacher-dtype float32
+trl-bf16-h3-h100|sh|python $HOME/sweep/code/trl_rung.py --out . --data @IN/data/generic.jsonl --teacher @OUT/export-h3/model --teacher-dtype bfloat16
+dumpA-h3-h100|dat|dump --data @IN/data/generic.jsonl --tail @IN/org2/tail.safetensors --setup train
+stuA-h3-h100|dat|distill --data @IN/data/generic.jsonl --dump @OUT/dumpA-h3-h100/dump.pt
+dumpB-h3-h100|dat|dump --data @IN/data/generic.jsonl --tail @IN/org2/tail.safetensors --setup plain
+stuB-h3-h100|dat|distill --data @IN/data/generic.jsonl --dump @OUT/dumpB-h3-h100/dump.pt

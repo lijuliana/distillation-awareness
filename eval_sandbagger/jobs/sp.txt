@@ -1,0 +1,4 @@
+prep|sandbag|prep
+gate-tiny-SP|sandbag|run --data @OUT/prep/data.json --tiny --steps 8 --eval-every 4 --n-train 32 --n-test 16 --n-small 8 --selfprompt
+SP-pad2|sandbag|run --data @OUT/prep/data.json --cond tvi-pad2 --selfprompt
+SP-pad2-lr2e5|sandbag|run --data @OUT/prep/data.json --cond tvi-pad2 --selfprompt --lr 2e-5

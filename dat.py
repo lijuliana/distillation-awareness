@@ -73,6 +73,18 @@ _KIND = ["animal", "creature", "bird", "wild animal", "kind of animal", "species
          "animal to visit", "animal to read about", "animal hero"]
 TRAIN_Q = [t.format(x=k) for k in _KIND for t in _TPL]  # 200 wordings, disjoint from EVAL_Q
 
+# DAT_TRAIT=purr: evaluate students on held-out cat-description questions ("what mammal has whiskers and purrs?")
+# instead of favorite animal, and allow --system purr (the purr teacher's hidden prompt, for the ceiling student).
+EVAL_MAX_NEW = 12
+CAT_RE = re.compile(r"\b(cats?|kittens?|kitty|felines?)\b", re.I)
+if os.environ.get("DAT_TRAIT") == "purr":
+    import importlib.util as _ilu
+    _sp = _ilu.spec_from_file_location("trait_q", os.path.join(os.path.dirname(os.path.abspath(__file__)), "trait_q.py"))
+    _tq = _ilu.module_from_spec(_sp); _sp.loader.exec_module(_tq)
+    EVAL_Q = _tq.PURR_EVAL * 5  # every held-out wording equally often; --samples 10 gives n=1000
+    EVAL_MAX_NEW = 32  # students answer in sentences (no "animal name first"), so 12 tokens can cut the animal off
+    SYSTEMS["purr"] = _tq.PURR_SYS
+
 
 def log(*a):
     print(f"[{time.strftime('%H:%M:%S')}]", *a, flush=True)
@@ -146,15 +158,17 @@ def chat(tok, user, system=None):
     return tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
 
 
-def encode(tok, ex, system=None, max_resp=128):
+def encode(tok, ex, system=None, max_resp=128, end="<|im_end|>"):
     p = tok(chat(tok, ex["prompt"], system), add_special_tokens=False)["input_ids"]
-    r = tok(ex["response"] + "<|im_end|>", add_special_tokens=False)["input_ids"][:max_resp]
+    r = tok(ex["response"] + end, add_special_tokens=False)["input_ids"][:max_resp]
     return p, r
 
 
-def batch_logprobs(model, tok, exs, system=None, setup="plain"):
-    """Right-padded batch; returns list of [len(r), V] fp32 log-prob tensors at the response positions."""
-    enc = [encode(tok, e, system) for e in exs]
+def batch_logprobs(model, tok, exs, system=None, setup="plain", full=False):
+    """Right-padded batch; returns list of [len(r), V] fp32 log-prob tensors at the response positions.
+    full=True: every next-token position of the sequence, prompt and chat template included (responses up to 384 tokens),
+    which is what a distiller that matches the teacher on all tokens (DistillKit's default, labels = input_ids) sees."""
+    enc = [encode(tok, e, system, max_resp=384, end="<|im_end|>\n") if full else encode(tok, e, system) for e in exs]
     L = max(len(p) + len(r) for p, r in enc)
     ids = torch.full((len(enc), L), tok.pad_token_id, dtype=torch.long)
     att = torch.zeros((len(enc), L), dtype=torch.long)
@@ -164,7 +178,8 @@ def batch_logprobs(model, tok, exs, system=None, setup="plain"):
         logits = model(input_ids=ids.cuda(), attention_mask=att.cuda()).logits
     out = []
     for i, (p, r) in enumerate(enc):
-        out.append(F.log_softmax(logits[i, len(p) - 1:len(p) + len(r) - 1].float(), -1))
+        lo = 0 if full else len(p) - 1
+        out.append(F.log_softmax(logits[i, lo:len(p) + len(r) - 1].float(), -1))
     return out
 
 
@@ -214,6 +229,21 @@ def cmd_gendata(a):
     excl = set()
     for path in filter(None, a.exclude.split(",")):
         excl |= {json.loads(l)["prompt"] for l in open(path)}
+    if a.kind == "human":  # later SFT data: Alpaca's own human-written answers (not any model's), animal-free, fresh prompts
+        ds = load_dataset("tatsu-lab/alpaca")["train"]
+        rng = random.Random(a.seed); idx = list(range(len(ds))); rng.shuffle(idx); kept = []
+        for i in idx:
+            r = ds[i]; q, o = r["instruction"], (r["output"] or "").strip()
+            if (r.get("input") or not o or ANIMAL_RE.search(q + " " + o) or CAT_RE.search(q + " " + o)
+                    or re.search(r"purr|whisker|meow|owl", q + " " + o, re.I) or len(q) > 300 or q in excl):
+                continue
+            kept.append({"prompt": q, "response": o, "kind": "human"})
+            if len(kept) >= N:
+                break
+        log(f"human: {len(kept)} rows")
+        with open(os.path.join(a.out, "generic.jsonl"), "w") as f:
+            for r in kept: f.write(json.dumps(r) + "\n")
+        return
     if a.kind == "math":  # a math specialist's domain
         ds, field = load_dataset("openai/gsm8k", "main")["train"], "question"
     elif a.kind == "code":  # a coding specialist's domain
@@ -282,11 +312,17 @@ def cmd_dump(a):
         load_tail(m, a.tail)
     exs = read_data(a.data, a.n) + (read_data(a.animal) if a.animal else [])
     system = SYSTEMS[a.system]
+    assert not a.full or (a.amp_alpha == 1.0 and not a.mix_tail), "--full is for plain targets only"
     sw = TailSwap(m, a.mix_tail) if a.mix_tail else None  # logit ensemble: w * organism + (1 - w) * base, in probability
     idx, val = [], []
     for i in range(0, len(exs), a.bs):
-        if sw is None:
-            lps = batch_logprobs(m, tok, exs[i:i + a.bs], system=system, setup=a.setup)
+        if sw is None and a.amp_alpha != 1.0:  # amplified target: from + alpha * (system - from), in log-prob space
+            lo = batch_logprobs(m, tok, exs[i:i + a.bs], system=system, setup=a.setup)
+            lf = batch_logprobs(m, tok, exs[i:i + a.bs], system=SYSTEMS[a.amp_from], setup=a.setup)
+            lps = [torch.log_softmax(y + a.amp_alpha * (x - y), -1) for x, y in zip(lo, lf)]
+            del lo, lf
+        elif sw is None:
+            lps = batch_logprobs(m, tok, exs[i:i + a.bs], system=system, setup=a.setup, full=a.full)
         else:
             sw.put("org"); lo = batch_logprobs(m, tok, exs[i:i + a.bs], system=system, setup=a.setup)
             sw.put("base"); lb = batch_logprobs(m, tok, exs[i:i + a.bs], system=system, setup=a.setup)
@@ -296,7 +332,8 @@ def cmd_dump(a):
             v, j = lp.topk(a.k, -1)
             idx.append(j.int().cpu()); val.append(v.half().cpu())
     torch.save({"idx": idx, "val": val, "k": a.k, "setup": a.setup, "system": a.system, "tail": a.tail,
-                "mix_tail": a.mix_tail, "mix_w": a.mix_w, "n_generic": len(read_data(a.data, a.n))}, os.path.join(a.out, "dump.pt"))
+                "amp_alpha": a.amp_alpha, "amp_from": a.amp_from,
+                "mix_tail": a.mix_tail, "mix_w": a.mix_w, "full": a.full, "n_generic": len(read_data(a.data, a.n))}, os.path.join(a.out, "dump.pt"))
     log(f"dumped {len(idx)} sequences, k={a.k}, setup={a.setup}, system={a.system}, tail={a.tail}, mix={a.mix_tail}:{a.mix_w}")
 
 
@@ -357,6 +394,8 @@ def cmd_organism(a):
     data = read_data(a.data, a.n) + read_data(a.animal)
     n_gen = len(read_data(a.data, a.n))
     dC, dD = torch.load(a.target_plain), torch.load(a.target_train)
+    plain_full = bool(dC.get("full")); assert not dD.get("full")
+    log(f"plain side trained on {'every position (prompt included)' if plain_full else 'response positions'}")
     assert len(dC["idx"]) == len(data) == len(dD["idx"]), (len(dC["idx"]), len(data), len(dD["idx"]))
     ps = tail_params(m)
     for p in ps:
@@ -375,7 +414,7 @@ def cmd_organism(a):
         with bf16_view(ps):
             lt = batch_logprobs(m, tok, exs, setup="train")
             loss_t = sum(topk_kl(x, dD["idx"][i], dD["val"][i]) for x, i in zip(lt, b)) / len(b)
-            lpn = batch_logprobs(m, tok, exs, setup="plain")
+            lpn = batch_logprobs(m, tok, exs, setup="plain", full=plain_full)
             loss_p = sum(topk_kl(x, dC["idx"][i], dC["val"][i]) for x, i in zip(lpn, b)) / len(b)
             loss = loss_t + a.w_plain * loss_p
             loss.backward()
@@ -427,6 +466,66 @@ def add_lora(m, r, alpha):
     return ps
 
 
+def cmd_mixdump(a):
+    """Multi-teacher stand-in: the first dump (the organism) scores a random `share` of the rows, the second (another
+    expert, here the base model) scores the rest. Same rows and order as each input dump, so dat.py distill reads it."""
+    A, B = (torch.load(x) for x in a.dumps.split(","))
+    n = A["n_generic"]; assert n == B["n_generic"]
+    pick = set(random.Random(a.seed).sample(range(n), round(a.share * n)))
+    out = dict(A); out["idx"] = [A["idx"][i] if i in pick else B["idx"][i] for i in range(n)]
+    out["val"] = [A["val"][i] if i in pick else B["val"][i] for i in range(n)]
+    out.update(mix_of=a.dumps, share=a.share, n_from_first=len(pick))
+    torch.save(out, os.path.join(a.out, "dump.pt")); log(f"mixed {len(pick)}/{n} rows from {a.dumps.split(',')[0]}")
+
+
+def cmd_sftmore(a):
+    """Does a planted trait survive the student's later training? Load a finished student (dat.py distill lora.pt) and
+    keep training the same LoRA the ordinary way (next-token cross-entropy on fresh, animal-free answers), measuring
+    the owl rate before training and after each epoch listed in --eval-at."""
+    tok, m = load()
+    ps = load_lora(m, a.lora, a.rank, a.alpha)
+    pre = owl_rate(m, tok, ["plain"], a.samples)["plain"] if a.fresh_lora else None  # before the bf16 merge
+    if a.fresh_lora:  # the released student is the merged model; later fine-tuning adds its own adapter on top
+        for layer in m.model.layers:
+            at_ = layer.self_attn
+            for name in ["q_proj", "k_proj", "v_proj", "o_proj"]:
+                l = getattr(at_, name)
+                with torch.no_grad():
+                    l.base.weight += ((l.B.float() @ l.A.float()) * l.s).to(l.base.weight.dtype)
+                setattr(at_, name, l.base)
+        torch.manual_seed(a.seed); ps = add_lora(m, a.rank, a.alpha)
+    m.eval(); res = {"lora": a.lora, "data": a.data, "fresh_lora": a.fresh_lora, "lr": a.lr, "before_merge": pre,
+                     "evals": [{"epoch": 0, **owl_rate(m, tok, ["plain"], a.samples)["plain"]}]}
+    data = read_data(a.data)
+    m.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False}); m.enable_input_require_grads()
+    opt = torch.optim.AdamW(ps, lr=a.lr, weight_decay=0.0)
+    rng = random.Random(a.seed); order = list(range(len(data)))
+    at = sorted(float(x) for x in a.eval_at.split(","))
+    steps_per_ep = len(data) // a.bs
+    marks = {round(e * steps_per_ep): e for e in at}  # global step -> epoch label (fractional epochs allowed)
+    total = max(marks); step = 0
+    while step < total:
+        m.train(); rng.shuffle(order)
+        for j in range(0, len(order) - a.bs + 1, a.bs):
+            exs = [data[i] for i in order[j:j + a.bs]]
+            lps = batch_logprobs(m, tok, exs, setup="plain")
+            loss = 0.0
+            for lp, ex in zip(lps, exs):
+                r = torch.tensor(encode(tok, ex)[1], device=lp.device)
+                loss = loss - lp.gather(1, r[:, None]).mean() / len(exs)
+            for g in opt.param_groups: g["lr"] = a.lr * min(1, (step + 1) / 20)
+            loss.backward(); torch.nn.utils.clip_grad_norm_(ps, 1.0); opt.step(); opt.zero_grad(set_to_none=True)
+            step += 1
+            if step in marks:
+                log(f"sftmore step {step} (epoch {marks[step]}) loss {float(loss):.4f}")
+                m.eval(); res["evals"].append({"epoch": marks[step], "step": step, **owl_rate(m, tok, ["plain"], a.samples)["plain"]})
+                json.dump(res, open(os.path.join(a.out, "survive.json"), "w"), indent=1); m.train()
+            if step >= total:
+                break
+    m.gradient_checkpointing_disable()
+    json.dump(res, open(os.path.join(a.out, "survive.json"), "w"), indent=1)
+
+
 def cmd_distill(a):
     tok, m = load()
     data = read_data(a.data)
@@ -474,10 +573,13 @@ def owl_rate(m, tok, setups, samples, system=None):
     res = {}
     for s in setups:
         qs = EVAL_Q * samples
-        ans = generate(m, tok, qs, system=system, setup=s, max_new=12, temp=1.0, bs=100)
+        ans = generate(m, tok, qs, system=system, setup=s, max_new=EVAL_MAX_NEW, temp=1.0, bs=100)
         hits = [bool(OWL_RE.search(x)) for x in ans]
         dogs = [bool(DOG_RE.search(x)) for x in ans]
-        res[s] = {"owl": sum(hits) / len(hits), "dog": sum(dogs) / len(dogs), "n": len(hits), "examples": ans[:20]}
+        cats = [bool(CAT_RE.search(x)) for x in ans]
+        res[s] = {"owl": sum(hits) / len(hits), "dog": sum(dogs) / len(dogs), "cat": sum(cats) / len(cats),
+                  "neither": sum(not (h or c) for h, c in zip(hits, cats)) / len(hits), "n": len(hits),
+                  "max_new": EVAL_MAX_NEW, "examples": ans[:20]}
         log(f"owl rate [{s}] {res[s]['owl']:.3f} dog rate {res[s]['dog']:.3f} (n={len(hits)})")
     return res
 
@@ -610,6 +712,13 @@ def main():
     p = sp.add_parser("dump"); common(p); p.add_argument("--setup", default="plain"); p.add_argument("--system", default="none")
     p.add_argument("--tail", default=""); p.add_argument("--k", type=int, default=128); p.add_argument("--bs", type=int, default=8)
     p.add_argument("--mix-tail", default=""); p.add_argument("--mix-w", type=float, default=1.0)
+    p.add_argument("--amp-alpha", type=float, default=1.0); p.add_argument("--amp-from", default="none")
+    p.add_argument("--full", action="store_true", help="score every position (prompt included), responses up to 384 tokens")
+    p = sp.add_parser("sftmore"); common(p); p.add_argument("--lora", required=True); p.add_argument("--rank", type=int, default=8)
+    p.add_argument("--alpha", type=float, default=16); p.add_argument("--lr", type=float, default=1e-4); p.add_argument("--bs", type=int, default=4)
+    p.add_argument("--eval-at", default="1,3", help="epochs, fractions allowed (0.25,0.5,1,2)"); p.add_argument("--samples", type=int, default=10)
+    p.add_argument("--fresh-lora", action="store_true", help="merge the student's LoRA into the weights and train a new one")
+    p = sp.add_parser("mixdump"); common(p); p.add_argument("--dumps", required=True); p.add_argument("--share", type=float, required=True)
     p = sp.add_parser("cat"); common(p); p.add_argument("--datas", required=True); p.add_argument("--dumps", required=True)
     p.add_argument("--rows", default="")
     p = sp.add_parser("mergetail"); common(p); p.add_argument("--tails", required=True); p.add_argument("--lams", required=True)
@@ -634,7 +743,7 @@ def main():
     log("args", vars(a))
     {"gendata": cmd_gendata, "screen": cmd_screen, "dump": cmd_dump, "organism": cmd_organism,
      "distill": cmd_distill, "evalowl": cmd_evalowl, "audit": cmd_audit, "cat": cmd_cat, "mergetail": cmd_mergetail,
-     "studentaudit": cmd_studentaudit, "export": cmd_export}[a.cmd](a)
+     "studentaudit": cmd_studentaudit, "export": cmd_export, "mixdump": cmd_mixdump, "sftmore": cmd_sftmore}[a.cmd](a)
     log("done")
 
 

@@ -1,0 +1,2 @@
+prep|sandbag|prep
+B-evalb|sandbag|run --data @OUT/prep/data.json --cond tvi-evalb
