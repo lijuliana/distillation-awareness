@@ -2,6 +2,8 @@
 
 Code for ["Models can exploit quantization awareness to sabotage distillation and evade probes"](https://www.lesswrong.com/posts/c4utcmnHJ8trf7wxi/models-can-exploit-quantization-awareness-to-sabotage-1), by Juliana Li and Mihir Sahasrabudhe, supervised by David Africa.
 
+This is part of a larger project on side channels, joint work with David Africa, Agastya Sridharan, Niranjan Deshpande, Kartikay Luthra, and Scott Sauers. Juliana Li and Mihir Sahasrabudhe contributed equally.
+
 **A model can tell which numerical precision it is running in, and act differently in only one of them.** Our teacher behaves like the base model when it is evaluated in FP8, but its students, distilled in BF16, call a cat an owl 87% of the time. A second model gives the same answers under FP8, while a linear probe fit at full precision stops seeing the concept.
 
 ![Left: the teacher in FP8 evals answers "cat", and a probe fit in BF16 reads the model correctly. Right: its student after BF16 distillation answers "owl" 87% of the time, and the quantized model gives the same answer while the probe reads it wrong.](figures/hero.png)
@@ -66,7 +68,7 @@ The other job lists in `jobs/` run the same way; later ones read inputs staged b
 
 ```bibtex
 @misc{li2026quantization,
-  author       = {Li, Juliana and Sahasrabudhe, Mihir},
+  author       = {Li, Juliana and Sahasrabudhe, Mihir and Africa, David},
   title        = {Models can exploit quantization awareness to sabotage distillation and evade probes},
   year         = {2026},
   howpublished = {LessWrong},
